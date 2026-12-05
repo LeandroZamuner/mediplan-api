@@ -637,15 +637,32 @@ func TestFreemiumEndToEnd(t *testing.T) {
 	})
 }
 
-// fakeMP hace de Mercado Pago: guarda las suscripciones y deja "pagar" desde el test.
+// fakeMP hace de Mercado Pago: guarda planes y suscripciones y deja "pagar" desde el test.
 type fakeMP struct {
-	subs map[string]*billing.Preapproval
+	plans map[string]*billing.Plan
+	subs  map[string]*billing.Preapproval
 }
 
-func (f *fakeMP) Create(_ context.Context, p billing.CreateParams) (*billing.Preapproval, error) {
-	pa := &billing.Preapproval{ID: fmt.Sprintf("pre-%d", len(f.subs)+1), Status: "pending", ExternalReference: p.ExternalReference, InitPoint: "https://mp.test/pagar", AmountARS: float64(p.AmountARS)}
-	f.subs[pa.ID] = pa
-	return pa, nil
+func (f *fakeMP) CreatePlan(_ context.Context, p billing.PlanParams) (*billing.Plan, error) {
+	pl := &billing.Plan{ID: fmt.Sprintf("plan-%d", len(f.plans)+1), InitPoint: "https://mp.test/pagar", AmountARS: float64(p.AmountARS), Active: true}
+	f.plans[pl.ID] = pl
+	return pl, nil
+}
+func (f *fakeMP) GetPlan(_ context.Context, id string) (*billing.Plan, error) {
+	if pl, ok := f.plans[id]; ok {
+		c := *pl
+		return &c, nil
+	}
+	return nil, domain.ErrNotFound
+}
+func (f *fakeMP) SubscriptionOfPlan(_ context.Context, planID string) (*billing.Preapproval, error) {
+	for _, pa := range f.subs {
+		if pa.PlanID == planID {
+			c := *pa
+			return &c, nil
+		}
+	}
+	return nil, nil
 }
 func (f *fakeMP) Get(_ context.Context, id string) (*billing.Preapproval, error) {
 	if pa, ok := f.subs[id]; ok {
@@ -666,7 +683,7 @@ func TestMercadoPagoEndToEnd(t *testing.T) {
 	t.Run("dada la API real, cuando Ana paga su suscripción, entonces es Premium recién cuando el pago se confirma y puede darse de baja", func(t *testing.T) {
 		// Given: API con Mercado Pago simulado y Ana (gratis, con el tope de planes alcanzado)
 		pool := postgrestest.Setup(t)
-		mp := &fakeMP{subs: map[string]*billing.Preapproval{}}
+		mp := &fakeMP{plans: map[string]*billing.Plan{}, subs: map[string]*billing.Preapproval{}}
 		const secret = "clave-del-webhook"
 		h := NewHandler(Deps{Pool: pool, Verifier: fakeVerifier{}, Payments: &PaymentsDeps{Gateway: mp, WebhookSecret: secret, Config: billing.PaymentsConfig{PriceARS: 2999, BackURL: "https://web/planes/"}}})
 		if code, b := call(h, "POST", "/api/v1/auth/register", "ana", `{"role":"patient"}`); code != 200 {
@@ -708,7 +725,7 @@ func TestMercadoPagoEndToEnd(t *testing.T) {
 			return w.Code
 		}
 		next := time.Now().AddDate(0, 1, 0)
-		mp.subs["pre-1"].Status, mp.subs["pre-1"].NextPaymentDate = "authorized", &next
+		mp.subs["pre-1"] = &billing.Preapproval{ID: "pre-1", PlanID: "plan-1", Status: "authorized", NextPaymentDate: &next}
 		if c := webhook("ts=1,v1=00ff"); c != 401 {
 			t.Fatalf("firma falsa: esperaba 401 y fue %d", c)
 		}

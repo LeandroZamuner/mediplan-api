@@ -41,8 +41,6 @@ type Config struct {
 	// GeminiAPIKey: clave de Google AI Studio (SECRETO). GeminiModel: nombre del modelo (Google los renueva seguido).
 	GeminiAPIKey string
 	GeminiModel  string
-	// APIPublicURL: dirección pública de esta API (para que Mercado Pago avise cada cobro). En Render se toma sola.
-	APIPublicURL string
 }
 
 func Load() Config {
@@ -63,7 +61,6 @@ func Load() Config {
 		PriceARS:            atoi(get("PREMIUM_PRICE_ARS", "2999"), 2999),
 		GeminiAPIKey:        os.Getenv("GEMINI_API_KEY"),
 		GeminiModel:         get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
-		APIPublicURL:        strings.TrimRight(get("API_PUBLIC_URL", os.Getenv("RENDER_EXTERNAL_URL")), "/"),
 	}
 }
 

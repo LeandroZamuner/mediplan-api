@@ -32,9 +32,9 @@ func New(accessToken string) *Client {
 
 type preapprovalJSON struct {
 	ID                string `json:"id"`
+	PlanID            string `json:"preapproval_plan_id"`
 	Status            string `json:"status"`
 	ExternalReference string `json:"external_reference"`
-	InitPoint         string `json:"init_point"`
 	NextPaymentDate   string `json:"next_payment_date"`
 	AutoRecurring     struct {
 		TransactionAmount float64 `json:"transaction_amount"`
@@ -42,7 +42,7 @@ type preapprovalJSON struct {
 }
 
 func (j preapprovalJSON) toDomain() *billing.Preapproval {
-	pa := &billing.Preapproval{ID: j.ID, Status: j.Status, ExternalReference: j.ExternalReference, InitPoint: j.InitPoint, AmountARS: j.AutoRecurring.TransactionAmount}
+	pa := &billing.Preapproval{ID: j.ID, PlanID: j.PlanID, Status: j.Status, ExternalReference: j.ExternalReference, AmountARS: j.AutoRecurring.TransactionAmount}
 	if j.NextPaymentDate != "" {
 		if t, err := time.Parse(time.RFC3339Nano, j.NextPaymentDate); err == nil {
 			t = t.UTC()
@@ -55,13 +55,24 @@ func (j preapprovalJSON) toDomain() *billing.Preapproval {
 	return pa
 }
 
-func (c *Client) Create(ctx context.Context, p billing.CreateParams) (*billing.Preapproval, error) {
+type planJSON struct {
+	ID            string `json:"id"`
+	InitPoint     string `json:"init_point"`
+	Status        string `json:"status"`
+	AutoRecurring struct {
+		TransactionAmount float64 `json:"transaction_amount"`
+	} `json:"auto_recurring"`
+}
+
+func (j planJSON) toDomain() *billing.Plan {
+	return &billing.Plan{ID: j.ID, InitPoint: j.InitPoint, AmountARS: j.AutoRecurring.TransactionAmount, Active: j.Status == "" || j.Status == "active"}
+}
+
+// CreatePlan crea el plan de suscripción mensual en pesos. Su InitPoint es el enlace de pago de Mercado Pago.
+func (c *Client) CreatePlan(ctx context.Context, p billing.PlanParams) (*billing.Plan, error) {
 	body := map[string]any{
-		"reason":             p.Reason,
-		"external_reference": p.ExternalReference,
-		"payer_email":        p.PayerEmail,
-		"back_url":           p.BackURL,
-		"status":             "pending",
+		"reason":   p.Reason,
+		"back_url": p.BackURL,
 		"auto_recurring": map[string]any{
 			"frequency":          1,
 			"frequency_type":     "months",
@@ -69,14 +80,41 @@ func (c *Client) Create(ctx context.Context, p billing.CreateParams) (*billing.P
 			"currency_id":        "ARS",
 		},
 	}
-	if p.NotificationURL != "" {
-		body["notification_url"] = p.NotificationURL
-	}
-	var out preapprovalJSON
-	if err := c.do(ctx, http.MethodPost, "/preapproval", body, &out); err != nil {
+	var out planJSON
+	if err := c.do(ctx, http.MethodPost, "/preapproval_plan", body, &out); err != nil {
 		return nil, err
 	}
 	return out.toDomain(), nil
+}
+
+func (c *Client) GetPlan(ctx context.Context, id string) (*billing.Plan, error) {
+	var out planJSON
+	if err := c.do(ctx, http.MethodGet, "/preapproval_plan/"+url.PathEscape(id), nil, &out); err != nil {
+		return nil, err
+	}
+	return out.toDomain(), nil
+}
+
+// SubscriptionOfPlan busca las suscripciones creadas desde el plan. Devuelve la autorizada si la hay; si no, la primera;
+// nil si nadie se suscribió todavía.
+func (c *Client) SubscriptionOfPlan(ctx context.Context, planID string) (*billing.Preapproval, error) {
+	var out struct {
+		Results []preapprovalJSON `json:"results"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/preapproval/search?preapproval_plan_id="+url.QueryEscape(planID), nil, &out); err != nil {
+		return nil, err
+	}
+	var first *billing.Preapproval
+	for _, r := range out.Results {
+		pa := r.toDomain()
+		if pa.Status == "authorized" {
+			return pa, nil
+		}
+		if first == nil {
+			first = pa
+		}
+	}
+	return first, nil
 }
 
 func (c *Client) Get(ctx context.Context, id string) (*billing.Preapproval, error) {

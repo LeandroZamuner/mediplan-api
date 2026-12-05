@@ -5,7 +5,6 @@ import (
 	"log"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/lea/mediplan-api/internal/adapter/mercadopago"
@@ -76,26 +75,15 @@ func (h *BillingHandler) writeStatus(w http.ResponseWriter, r *http.Request, use
 	})
 }
 
-// Checkout: POST /me/subscription/checkout {"payerEmail":"opcional"} -> {"checkoutUrl":"https://..."}
-// Crea la suscripción pendiente en Mercado Pago. La cuenta sigue siendo gratis hasta que el pago se confirme.
+// Checkout: POST /me/subscription/checkout -> {"checkoutUrl":"https://..."}
+// Devuelve el enlace de Mercado Pago al que mandar a la persona. La cuenta sigue siendo gratis hasta que el pago se confirme.
 func (h *BillingHandler) Checkout(w http.ResponseWriter, r *http.Request) {
 	if h.pay == nil {
 		writeError(w, domain.ErrPaymentsDisabled)
 		return
 	}
 	u, _ := UserFromContext(r.Context())
-	var body struct {
-		PayerEmail string `json:"payerEmail"`
-	}
-	if r.ContentLength != 0 && !decode(w, r, &body) {
-		return
-	}
-	email := strings.TrimSpace(body.PayerEmail)
-	if email != "" && !strings.Contains(email, "@") {
-		writeError(w, domain.ErrInvalidEmail)
-		return
-	}
-	url, err := h.pay.Checkout(r.Context(), u, email)
+	url, err := h.pay.Checkout(r.Context(), u)
 	if err != nil {
 		writeError(w, err)
 		return

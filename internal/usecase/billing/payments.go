@@ -3,6 +3,7 @@ package billing
 import (
 	"context"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -11,6 +12,11 @@ import (
 
 // Provider identifica al medio de pago en la tabla de suscripciones.
 const Provider = "mercadopago"
+
+// planRefPrefix marca, en provider_ref, un pago que todavía no se concretó: lo que se guarda es el plan de suscripción
+// creado para esa persona. Cuando Mercado Pago avisa que alguien se suscribió a ese plan, la referencia pasa a ser el
+// id de la suscripción real.
+const planRefPrefix = "plan:"
 
 // Estados de una suscripción en Mercado Pago que nos importan.
 const (
@@ -23,25 +29,33 @@ const (
 // Preapproval es la suscripción tal como la ve el medio de pago.
 type Preapproval struct {
 	ID                string
+	PlanID            string // plan al que pertenece (si se suscribió desde el enlace de un plan)
 	Status            string
-	ExternalReference string // id del usuario en MediPlan
-	InitPoint         string // enlace donde la persona paga
+	ExternalReference string
 	AmountARS         float64
 	NextPaymentDate   *time.Time
 }
 
-type CreateParams struct {
-	Reason            string
-	ExternalReference string
-	PayerEmail        string
-	AmountARS         int
-	BackURL           string
-	NotificationURL   string
+// Plan es el "molde" de suscripción de Mercado Pago: tiene un enlace de pago (InitPoint) al que se manda a la persona.
+type Plan struct {
+	ID        string
+	InitPoint string
+	AmountARS float64
+	Active    bool
+}
+
+type PlanParams struct {
+	Reason    string
+	AmountARS int
+	BackURL   string
 }
 
 // Gateway es el puerto hacia Mercado Pago.
 type Gateway interface {
-	Create(ctx context.Context, p CreateParams) (*Preapproval, error)
+	CreatePlan(ctx context.Context, p PlanParams) (*Plan, error)
+	GetPlan(ctx context.Context, id string) (*Plan, error) // domain.ErrNotFound si no existe
+	// SubscriptionOfPlan devuelve la suscripción creada desde el plan (la autorizada si hay varias); nil si nadie se suscribió.
+	SubscriptionOfPlan(ctx context.Context, planID string) (*Preapproval, error)
 	Get(ctx context.Context, id string) (*Preapproval, error) // domain.ErrNotFound si no existe
 	// AuthorizedPaymentSubscription devuelve el id de la suscripción a la que pertenece un cobro autorizado.
 	AuthorizedPaymentSubscription(ctx context.Context, paymentID string) (string, error)
@@ -55,13 +69,16 @@ type Store interface {
 }
 
 type PaymentsConfig struct {
-	PriceARS        int
-	BackURL         string // adónde vuelve la persona después de pagar (https)
-	NotificationURL string // dónde avisa Mercado Pago de cada cambio (opcional)
+	PriceARS int
+	BackURL  string // adónde vuelve la persona después de pagar (https)
 }
 
 // Payments cobra la suscripción Premium con Mercado Pago. Premium se activa SOLO cuando Mercado Pago confirma
 // la suscripción como autorizada: la API nunca confía en lo que dice el aviso, siempre lo consulta de nuevo.
+//
+// Cómo sabe quién pagó: por cada intento de compra se crea un plan de Mercado Pago propio de esa persona y se guarda
+// la relación. La persona va directo al enlace del plan (sin escribir ningún correo) y, cuando alguien se suscribe a
+// ese plan, esa suscripción es la suya.
 type Payments struct {
 	svc   *Service
 	store Store
@@ -79,12 +96,10 @@ func NewPayments(svc *Service, store Store, gw Gateway, cfg PaymentsConfig) *Pay
 
 func (p *Payments) PriceARS() int { return p.cfg.PriceARS }
 
-// Checkout prepara el pago: crea la suscripción pendiente en Mercado Pago y devuelve el enlace para pagar.
-// payerEmail es el correo de la cuenta de Mercado Pago de quien paga (si viene vacío, el de MediPlan).
-func (p *Payments) Checkout(ctx context.Context, user *domain.User, payerEmail string) (string, error) {
-	if payerEmail == "" {
-		payerEmail = user.Email
-	}
+func isPlanRef(ref string) bool { return strings.HasPrefix(ref, planRefPrefix) }
+
+// Checkout prepara el pago y devuelve el enlace de Mercado Pago al que mandar a la persona.
+func (p *Payments) Checkout(ctx context.Context, user *domain.User) (string, error) {
 	sub, err := p.store.ByUser(ctx, user.ID)
 	if err != nil && err != domain.ErrNotFound {
 		return "", err
@@ -93,43 +108,35 @@ func (p *Payments) Checkout(ctx context.Context, user *domain.User, payerEmail s
 		if p.svc.effective(sub) == domain.TierPremium {
 			return "", domain.ErrAlreadyPremium
 		}
-		// Si ya había empezado a suscribirse: se reutiliza el enlace mientras siga pendiente (no se acumulan intentos).
-		if sub.Provider == Provider && sub.ProviderRef != "" {
-			if pa, err := p.gw.Get(ctx, sub.ProviderRef); err == nil {
-				if pa.Status == mpAuthorized { // pagó y todavía no lo habíamos registrado
-					if err := p.apply(ctx, sub, pa); err != nil {
-						return "", err
-					}
-					return "", domain.ErrAlreadyPremium
+		// Si ya había empezado: se reutiliza el enlace mientras no se haya pagado (no se acumulan planes).
+		if sub.Provider == Provider && isPlanRef(sub.ProviderRef) {
+			planID := strings.TrimPrefix(sub.ProviderRef, planRefPrefix)
+			if pa, err := p.gw.SubscriptionOfPlan(ctx, planID); err == nil && pa != nil && pa.Status == mpAuthorized {
+				if err := p.adopt(ctx, sub, pa); err != nil { // pagó y todavía no lo habíamos registrado
+					return "", err
 				}
-				if pa.Status == mpPending && pa.InitPoint != "" && int(pa.AmountARS) == p.cfg.PriceARS {
-					return pa.InitPoint, nil
-				}
+				return "", domain.ErrAlreadyPremium
+			}
+			if plan, err := p.gw.GetPlan(ctx, planID); err == nil && plan.Active && plan.InitPoint != "" && int(plan.AmountARS) == p.cfg.PriceARS {
+				return plan.InitPoint, nil
 			}
 		}
 	}
-	pa, err := p.gw.Create(ctx, CreateParams{
-		Reason:            "MediPlan Premium",
-		ExternalReference: user.ID,
-		PayerEmail:        payerEmail,
-		AmountARS:         p.cfg.PriceARS,
-		BackURL:           p.cfg.BackURL,
-		NotificationURL:   p.cfg.NotificationURL,
-	})
+	plan, err := p.gw.CreatePlan(ctx, PlanParams{Reason: "MediPlan Premium", AmountARS: p.cfg.PriceARS, BackURL: p.cfg.BackURL})
 	if err != nil {
 		return "", err
 	}
-	if pa.InitPoint == "" {
+	if plan.ID == "" || plan.InitPoint == "" {
 		return "", domain.ErrPaymentUnavailable
 	}
-	// Queda guardada como pendiente: sigue siendo gratis hasta que el pago se confirme.
-	if err := p.store.Upsert(ctx, &domain.Subscription{UserID: user.ID, Tier: domain.TierFree, Status: domain.SubActive, Provider: Provider, ProviderRef: pa.ID}); err != nil {
+	// Queda guardado como pendiente: sigue siendo gratis hasta que el pago se confirme.
+	if err := p.store.Upsert(ctx, &domain.Subscription{UserID: user.ID, Tier: domain.TierFree, Status: domain.SubActive, Provider: Provider, ProviderRef: planRefPrefix + plan.ID}); err != nil {
 		return "", err
 	}
-	return pa.InitPoint, nil
+	return plan.InitPoint, nil
 }
 
-// Sync consulta a Mercado Pago el estado de la suscripción del usuario y lo refleja (al volver de pagar).
+// Sync consulta a Mercado Pago el estado del pago o la suscripción del usuario y lo refleja (al volver de pagar).
 func (p *Payments) Sync(ctx context.Context, userID string) error {
 	sub, err := p.store.ByUser(ctx, userID)
 	if err == domain.ErrNotFound {
@@ -141,13 +148,20 @@ func (p *Payments) Sync(ctx context.Context, userID string) error {
 	if sub.Provider != Provider || sub.ProviderRef == "" {
 		return nil
 	}
+	p.mu.Lock()
+	p.lastSync[userID] = p.now()
+	p.mu.Unlock()
+	if isPlanRef(sub.ProviderRef) {
+		pa, err := p.gw.SubscriptionOfPlan(ctx, strings.TrimPrefix(sub.ProviderRef, planRefPrefix))
+		if err != nil || pa == nil {
+			return err // nadie se suscribió todavía
+		}
+		return p.adopt(ctx, sub, pa)
+	}
 	pa, err := p.gw.Get(ctx, sub.ProviderRef)
 	if err != nil {
 		return err
 	}
-	p.mu.Lock()
-	p.lastSync[userID] = p.now()
-	p.mu.Unlock()
 	return p.apply(ctx, sub, pa)
 }
 
@@ -188,13 +202,18 @@ func (p *Payments) Cancel(ctx context.Context, userID string) error {
 	if sub.Provider != Provider || sub.ProviderRef == "" {
 		return nil
 	}
+	if isPlanRef(sub.ProviderRef) {
+		// Todavía no pagó: no hay nada que cancelar en Mercado Pago, solo se descarta el intento.
+		sub.ProviderRef = ""
+		return p.store.Upsert(ctx, sub)
+	}
 	if err := p.gw.Cancel(ctx, sub.ProviderRef); err != nil {
 		return err
 	}
 	if sub.Tier == domain.TierPremium {
 		sub.Status = domain.SubCancelled
 	} else {
-		sub.ProviderRef = "" // solo estaba pendiente: se descarta
+		sub.ProviderRef = ""
 	}
 	return p.store.Upsert(ctx, sub)
 }
@@ -227,15 +246,40 @@ func (p *Payments) HandleNotification(ctx context.Context, topic, id string) err
 	if err != nil {
 		return err
 	}
+	// ¿Es una suscripción que ya tenemos registrada?
 	sub, err := p.store.ByProviderRef(ctx, Provider, pa.ID)
-	if err == domain.ErrNotFound {
+	if err == nil {
+		if pa.ExternalReference != "" && pa.ExternalReference != sub.UserID {
+			return nil // no coincide con la persona: se ignora
+		}
+		return p.apply(ctx, sub, pa)
+	}
+	if err != domain.ErrNotFound {
+		return err
+	}
+	// Si no, ¿se suscribió desde el plan de alguna persona?
+	if pa.PlanID == "" {
 		return nil // no es una suscripción nuestra
+	}
+	sub, err = p.store.ByProviderRef(ctx, Provider, planRefPrefix+pa.PlanID)
+	if err == domain.ErrNotFound {
+		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if pa.ExternalReference != sub.UserID {
-		return nil // no coincide con la persona: se ignora
+	return p.adopt(ctx, sub, pa)
+}
+
+// adopt une la suscripción real de Mercado Pago con la persona dueña del plan y aplica su estado.
+func (p *Payments) adopt(ctx context.Context, sub *domain.Subscription, pa *Preapproval) error {
+	if isPlanRef(sub.ProviderRef) {
+		sub.ProviderRef = pa.ID
+		if pa.Status == mpPending { // todavía sin pagar: se guarda la unión igual para seguirla
+			return p.store.Upsert(ctx, sub)
+		}
+		sub.Tier, sub.Status = domain.TierFree, domain.SubActive
+		return p.apply(ctx, sub, pa)
 	}
 	return p.apply(ctx, sub, pa)
 }
@@ -258,7 +302,7 @@ func (p *Payments) apply(ctx context.Context, sub *domain.Subscription, pa *Prea
 			sub.Status = domain.SubCancelled // conserva lo ya pagado hasta CurrentPeriodEnd
 		}
 	}
-	if sub.Tier == before.Tier && sub.Status == before.Status && equalTime(sub.CurrentPeriodEnd, before.CurrentPeriodEnd) {
+	if sub.ProviderRef == before.ProviderRef && sub.Tier == before.Tier && sub.Status == before.Status && equalTime(sub.CurrentPeriodEnd, before.CurrentPeriodEnd) {
 		return nil
 	}
 	return p.store.Upsert(ctx, sub)

@@ -85,9 +85,6 @@ func main() {
 	var payments *app.PaymentsDeps
 	if cfg.MPAccessToken != "" && cfg.WebBaseURL != "" {
 		pcfg := billing.PaymentsConfig{PriceARS: cfg.PriceARS, BackURL: strings.TrimRight(cfg.WebBaseURL, "/") + "/premium/"}
-		if cfg.APIPublicURL != "" {
-			pcfg.NotificationURL = cfg.APIPublicURL + "/api/v1/webhooks/mercadopago"
-		}
 		if cfg.MPWebhookSecret == "" {
 			log.Printf("MP_WEBHOOK_SECRET vacío: los avisos de pago no se validan por firma (igual se verifican consultando a Mercado Pago)")
 		}

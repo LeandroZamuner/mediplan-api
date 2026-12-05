@@ -51,16 +51,21 @@ func TestVerifySignature(t *testing.T) {
 
 func TestClient(t *testing.T) {
 	var gotBody map[string]any
-	var gotAuth string
+	var gotAuth, gotQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
 		switch {
-		case r.Method == "POST" && r.URL.Path == "/preapproval":
+		case r.Method == "POST" && r.URL.Path == "/preapproval_plan":
 			_ = json.NewDecoder(r.Body).Decode(&gotBody)
 			w.WriteHeader(201)
-			_, _ = w.Write([]byte(`{"id":"pre1","status":"pending","init_point":"https://mp/pagar","external_reference":"u1","auto_recurring":{"transaction_amount":2999}}`))
+			_, _ = w.Write([]byte(`{"id":"plan1","status":"active","init_point":"https://mp/subscriptions/checkout?preapproval_plan_id=plan1","auto_recurring":{"transaction_amount":2999}}`))
+		case r.Method == "GET" && r.URL.Path == "/preapproval_plan/plan1":
+			_, _ = w.Write([]byte(`{"id":"plan1","status":"active","init_point":"https://mp/pagar","auto_recurring":{"transaction_amount":2999}}`))
+		case r.Method == "GET" && r.URL.Path == "/preapproval/search":
+			gotQuery = r.URL.RawQuery
+			_, _ = w.Write([]byte(`{"paging":{"total":2},"results":[{"id":"pre-a","preapproval_plan_id":"plan1","status":"pending"},{"id":"pre-b","preapproval_plan_id":"plan1","status":"authorized","next_payment_date":"2026-12-22T10:00:00.000-03:00"}]}`))
 		case r.Method == "GET" && r.URL.Path == "/preapproval/pre1":
-			_, _ = w.Write([]byte(`{"id":"pre1","status":"authorized","external_reference":"u1","next_payment_date":"2026-12-22T10:00:00.000-03:00","auto_recurring":{"transaction_amount":2999}}`))
+			_, _ = w.Write([]byte(`{"id":"pre1","preapproval_plan_id":"plan1","status":"authorized","external_reference":"","next_payment_date":"2026-12-22T10:00:00.000-03:00","auto_recurring":{"transaction_amount":2999}}`))
 		case r.Method == "GET" && r.URL.Path == "/authorized_payments/pay1":
 			_, _ = w.Write([]byte(`{"id":1,"preapproval_id":"pre1"}`))
 		case r.Method == "PUT" && r.URL.Path == "/preapproval/pre1":
@@ -69,6 +74,8 @@ func TestClient(t *testing.T) {
 		case r.URL.Path == "/preapproval/boom":
 			w.WriteHeader(500)
 			_, _ = w.Write([]byte(`{"message":"falla"}`))
+		case r.URL.Path == "/preapproval/vacio":
+			w.WriteHeader(404)
 		default:
 			w.WriteHeader(404)
 		}
@@ -78,20 +85,35 @@ func TestClient(t *testing.T) {
 	c.baseURL = srv.URL
 	ctx := context.Background()
 
-	t.Run("dados los datos del pago, cuando se crea la suscripción, entonces manda mensual en pesos, pendiente y devuelve el enlace", func(t *testing.T) {
-		pa, err := c.Create(ctx, billing.CreateParams{Reason: "MediPlan Premium", ExternalReference: "u1", PayerEmail: "a@b.com", AmountARS: 2999, BackURL: "https://web/planes/", NotificationURL: "https://api/hook"})
-		if err != nil || pa.ID != "pre1" || pa.InitPoint != "https://mp/pagar" || pa.Status != "pending" {
-			t.Fatalf("%+v %v", pa, err)
+	t.Run("dados los datos del pago, cuando se crea el plan, entonces manda mensual en pesos con la vuelta a la web y devuelve el enlace de pago", func(t *testing.T) {
+		pl, err := c.CreatePlan(ctx, billing.PlanParams{Reason: "MediPlan Premium", AmountARS: 2999, BackURL: "https://web/premium/"})
+		if err != nil || pl.ID != "plan1" || !pl.Active || pl.InitPoint != "https://mp/subscriptions/checkout?preapproval_plan_id=plan1" {
+			t.Fatalf("%+v %v", pl, err)
 		}
 		ar := gotBody["auto_recurring"].(map[string]any)
-		if gotAuth != "Bearer TOKEN-SECRETO" || gotBody["status"] != "pending" || gotBody["external_reference"] != "u1" || gotBody["payer_email"] != "a@b.com" ||
-			ar["currency_id"] != "ARS" || ar["frequency_type"] != "months" || ar["transaction_amount"] != float64(2999) || gotBody["notification_url"] != "https://api/hook" {
+		if gotAuth != "Bearer TOKEN-SECRETO" || gotBody["back_url"] != "https://web/premium/" || gotBody["reason"] != "MediPlan Premium" ||
+			ar["currency_id"] != "ARS" || ar["frequency_type"] != "months" || ar["frequency"] != float64(1) || ar["transaction_amount"] != float64(2999) {
 			t.Fatalf("pedido inesperado: %v", gotBody)
 		}
 	})
-	t.Run("dada una suscripción autorizada, cuando se consulta, entonces trae la próxima fecha de cobro en UTC", func(t *testing.T) {
+	t.Run("dado un plan existente, cuando se consulta, entonces trae el enlace y el precio", func(t *testing.T) {
+		pl, err := c.GetPlan(ctx, "plan1")
+		if err != nil || pl.InitPoint != "https://mp/pagar" || pl.AmountARS != 2999 {
+			t.Fatalf("%+v %v", pl, err)
+		}
+	})
+	t.Run("dado un plan al que se suscribieron, cuando se busca, entonces devuelve la suscripción autorizada con su próxima fecha de cobro en UTC", func(t *testing.T) {
+		pa, err := c.SubscriptionOfPlan(ctx, "plan1")
+		if err != nil || pa == nil || pa.ID != "pre-b" || pa.Status != "authorized" || pa.NextPaymentDate == nil || pa.NextPaymentDate.Format("2006-01-02T15:04") != "2026-12-22T13:00" {
+			t.Fatalf("%+v %v", pa, err)
+		}
+		if gotQuery != "preapproval_plan_id=plan1" {
+			t.Fatalf("consulta inesperada: %s", gotQuery)
+		}
+	})
+	t.Run("dada una suscripción, cuando se consulta, entonces trae su plan y su estado", func(t *testing.T) {
 		pa, err := c.Get(ctx, "pre1")
-		if err != nil || pa.Status != "authorized" || pa.NextPaymentDate == nil || pa.NextPaymentDate.Format("2006-01-02T15:04") != "2026-12-22T13:00" {
+		if err != nil || pa.PlanID != "plan1" || pa.Status != "authorized" {
 			t.Fatalf("%+v %v", pa, err)
 		}
 	})
@@ -106,7 +128,7 @@ func TestClient(t *testing.T) {
 		}
 	})
 	t.Run("dada una suscripción inexistente, cuando se consulta, entonces es no encontrada", func(t *testing.T) {
-		if _, err := c.Get(ctx, "nada"); !errors.Is(err, domain.ErrNotFound) {
+		if _, err := c.Get(ctx, "vacio"); !errors.Is(err, domain.ErrNotFound) {
 			t.Fatalf("%v", err)
 		}
 	})

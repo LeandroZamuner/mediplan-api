@@ -77,9 +77,11 @@ ni se bloquea la edición de lo que ya existe.
 
 Premium se cobra con una **suscripción mensual de Mercado Pago** (pesos argentinos). La cuenta **sigue siendo gratis hasta que el pago se confirma**.
 
+**Cómo funciona:** al tocar "Pagar", la API crea en Mercado Pago un **plan** de suscripción propio de esa persona y la manda directo a su enlace de pago: no tiene que escribir ningún correo, inicia sesión en Mercado Pago y paga. Cuando Mercado Pago avisa que alguien se suscribió a ese plan, esa suscripción es de esa persona.
+
 | Ruta | Qué hace |
 |---|---|
-| `POST /api/v1/me/subscription/checkout` | Crea la suscripción pendiente y devuelve `{checkoutUrl}` para pagar. Acepta `{"payerEmail"}` (correo de la cuenta de Mercado Pago de quien paga). `409` si ya es Premium. |
+| `POST /api/v1/me/subscription/checkout` | Crea el plan pendiente y devuelve `{checkoutUrl}`, el enlace de Mercado Pago al que mandar a la persona (se reutiliza mientras no pague). `409` si ya es Premium. |
 | `POST /api/v1/me/subscription/sync` | La app lo llama al volver de pagar: consulta a Mercado Pago y devuelve el estado. |
 | `DELETE /api/v1/me/subscription` | Baja: deja de renovarse y sigue Premium hasta el fin del período pagado. |
 | `POST /api/v1/webhooks/mercadopago` | Aviso de Mercado Pago (público). Se valida la firma `x-signature` y **además** se consulta el estado real a Mercado Pago: un aviso falso no puede dar Premium. |
@@ -92,7 +94,6 @@ Variables de entorno (en el hosting, nunca en el repo):
 | `MP_ACCESS_TOKEN` | Access Token de **producción** de la aplicación de Mercado Pago (secreto). Sin él, los pagos quedan deshabilitados. |
 | `MP_WEBHOOK_SECRET` | Clave secreta de los webhooks (secreto). |
 | `PREMIUM_PRICE_ARS` | Precio mensual en pesos (por defecto 2999). |
-| `API_PUBLIC_URL` | URL pública de esta API para los avisos (en Render se toma sola de `RENDER_EXTERNAL_URL`). |
 | `WEB_BASE_URL` | Ya existente: a esa web vuelve la persona después de pagar (`/premium/`). |
 
 ## Inteligencia artificial: resumen semanal y asistente (Premium)

@@ -83,6 +83,9 @@ func TestChat(t *testing.T) {
 		if err != nil || got != "respuesta" {
 			t.Fatalf("%q %v", got, err)
 		}
+		if !strings.Contains(m.system, "texto plano") {
+			t.Fatal("el prompt debe pedir texto plano (la app no muestra Markdown)")
+		}
 		if !strings.Contains(m.system, "107") || !strings.Contains(m.system, "No sos médico") {
 			t.Fatal("el prompt debe traer las reglas de seguridad")
 		}

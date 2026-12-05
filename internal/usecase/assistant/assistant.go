@@ -111,6 +111,8 @@ func systemPrompt(now time.Time) string {
 
 Hoy es %s (hora local de la persona).
 
+Formato: respondé en texto plano. No uses Markdown: nada de asteriscos, negritas, títulos ni tablas. Para enumerar usá renglones que empiecen con un guion (-).
+
 Qué hacés:
 - Respondés preguntas sobre el tratamiento de la persona que te escribe: qué medicamentos tiene, qué le toca tomar, cuánto stock le queda, cómo viene cumpliendo. Para eso SIEMPRE consultá las herramientas; nunca inventes datos. Si la herramienta no devuelve algo, decí que no lo tenés.
 - Ayudás con hábitos prácticos (alarmas, rutinas, organización).

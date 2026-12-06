@@ -5,21 +5,27 @@ import (
 
 	fb "firebase.google.com/go/v4"
 	"firebase.google.com/go/v4/messaging"
+	"google.golang.org/api/option"
 
 	"github.com/lea/mediplan-api/internal/usecase/notifications"
 )
 
 // AlertsChannel es el canal de notificaciones de Android para avisos importantes
 // (la app Expo lo crea con prioridad alta y sonido).
-const AlertsChannel = "dose-alerts"
+const AlertsChannel = "alerts_v1"
 
 // Pusher envía notificaciones push con Firebase Cloud Messaging.
-// A diferencia de verificar tokens, ENVIAR sí requiere credenciales: en Cloud Run se
-// toman solas de la cuenta de servicio del servicio; en local, de GOOGLE_APPLICATION_CREDENTIALS.
+// A diferencia de verificar tokens, ENVIAR sí requiere credenciales: se pasan como JSON de la cuenta de servicio
+// (variable FIREBASE_CREDENTIALS_JSON en el hosting); si no vienen, se buscan las del entorno (Cloud Run, o
+// GOOGLE_APPLICATION_CREDENTIALS en local).
 type Pusher struct{ client *messaging.Client }
 
-func NewPusher(ctx context.Context, projectID string) (*Pusher, error) {
-	app, err := fb.NewApp(ctx, &fb.Config{ProjectID: projectID})
+func NewPusher(ctx context.Context, projectID string, credentialsJSON []byte) (*Pusher, error) {
+	var opts []option.ClientOption
+	if len(credentialsJSON) > 0 {
+		opts = append(opts, option.WithCredentialsJSON(credentialsJSON))
+	}
+	app, err := fb.NewApp(ctx, &fb.Config{ProjectID: projectID}, opts...)
 	if err != nil {
 		return nil, err
 	}

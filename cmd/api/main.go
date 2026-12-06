@@ -50,10 +50,11 @@ func main() {
 	// Enviar push requiere credenciales (Cloud Run las trae solas). Sin ellas, los avisos
 	// se guardan igual y el envío queda simulado en el log: útil en desarrollo.
 	var pusher notifications.Pusher = push.LogPusher{}
-	if p, err := firebase.NewPusher(ctx, cfg.FirebaseProjectID); err != nil {
+	if p, err := firebase.NewPusher(ctx, cfg.FirebaseProjectID, []byte(cfg.FirebaseCredentials)); err != nil {
 		log.Printf("push simulado (sin credenciales de Firebase para enviar): %v", err)
 	} else {
 		pusher = p
+		log.Printf("push real habilitado (Firebase Cloud Messaging)")
 	}
 	if cfg.JobSecret == "" {
 		log.Printf("JOB_SECRET vacío: las tareas programadas (dosis omitidas) están deshabilitadas")

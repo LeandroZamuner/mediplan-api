@@ -1,6 +1,7 @@
 package firebase
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -51,6 +52,19 @@ func TestInvalidTokens(t *testing.T) {
 		}
 		if got := invalidTokens([]string{"a", "b"}, &messaging.BatchResponse{Responses: []*messaging.SendResponse{{Success: false, Error: errors.New("x")}}}, func(error) bool { return true }); len(got) != 1 {
 			t.Errorf("más tokens que respuestas: %v", got)
+		}
+	})
+}
+
+func TestNewPusherCredentials(t *testing.T) {
+	t.Run("dadas credenciales que no son un JSON válido, cuando se crea el enviador de push, entonces falla (se usará el push simulado)", func(t *testing.T) {
+		if _, err := NewPusher(context.Background(), "proyecto", []byte("esto no es json")); err == nil {
+			t.Fatal("esperaba un error con credenciales inválidas")
+		}
+	})
+	t.Run("el canal de Android de los avisos coincide con el que crea la app", func(t *testing.T) {
+		if AlertsChannel != "alerts_v1" {
+			t.Fatalf("la app crea el canal alerts_v1 y el servidor usa %q", AlertsChannel)
 		}
 	})
 }

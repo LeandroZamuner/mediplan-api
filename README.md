@@ -48,7 +48,7 @@ Variables (todas necesarias; **las dos marcadas son secretos: solo en el panel d
 
 | Variable | Qué es |
 | --- | --- |
-| `WEB_BASE_URL` | Raíz de la web, p. ej. `https://leandrozamuner.github.io/mediplan-web` |
+| `WEB_BASE_URL` | Raíz de la web, p. ej. `https://mediplanapp.com` |
 | `BREVO_API_KEY` 🔒 | Clave de la API de Brevo (plan gratis: 300 correos por día) |
 | `MAIL_FROM` / `MAIL_FROM_NAME` | Remitente verificado en Brevo / nombre que se muestra (`MediPlan`) |
 | `FIREBASE_CREDENTIALS_JSON` 🔒 | Contenido del JSON de la cuenta de servicio de Firebase (para generar los enlaces) |
@@ -177,7 +177,7 @@ done
 # 4) Desplegar (construye la imagen en la nube desde este repo)
 gcloud run deploy mediplan-api --source . --region southamerica-east1 --allow-unauthenticated \
   --min-instances 0 --max-instances 2 --memory 256Mi \
-  --set-env-vars FIREBASE_PROJECT_ID=mediplan-4f001,APP_ENV=production,WEB_ORIGINS=https://leandrozamuner.github.io \
+  --set-env-vars FIREBASE_PROJECT_ID=mediplan-4f001,APP_ENV=production,WEB_ORIGINS=https://mediplanapp.com \
   --set-secrets DATABASE_URL=DATABASE_URL:latest,JOB_SECRET=JOB_SECRET:latest
 
 # 5) Tarea programada (usa la URL que imprime el paso anterior)
@@ -190,7 +190,7 @@ curl "$API_URL/healthz"            # {"status":"ok"}
 ```
 
 Después: en el repo `mediplan-web` cargar las variables de Actions `NEXT_PUBLIC_API_URL=$API_URL` (y las de Firebase) y volver a correr "Pages";
-en Firebase → Authentication → Configuración → Dominios autorizados agregar `leandrozamuner.github.io`.
+en Firebase → Authentication → Configuración → Dominios autorizados agregar `mediplanapp.com`.
 
 ### Alternativa sin tarjeta: Render + GitHub Actions
 
